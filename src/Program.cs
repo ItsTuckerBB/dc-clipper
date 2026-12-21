@@ -11,9 +11,9 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("DC Clipper")]
 [assembly: AssemblyDescription("Keeps the last few seconds of Discord audio so you can clip them into soundboard sounds.")]
 [assembly: AssemblyCopyright("MIT License")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
-[assembly: AssemblyInformationalVersion("1.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyInformationalVersion("1.1.0")]
 
 namespace DCClipper
 {
@@ -31,8 +31,8 @@ namespace DCClipper
 
             bool minimized = false;
             string screenshot = null;
-            bool demo = false;
-            string autotest = null, hotkeytest = null, listtest = null;
+            bool demo = false, shotFit = false;
+            string autotest = null, hotkeytest = null, listtest = null, speedtest = null;
             for (int i = 0; i < args.Length; i++)
             {
                 string a = args[i];
@@ -40,9 +40,11 @@ namespace DCClipper
                 else if (a == "--profile" && i + 1 < args.Length) AppSettings.ProfileDir = args[++i];
                 else if (a == "--screenshot" && i + 1 < args.Length) screenshot = args[++i];
                 else if (a == "--demo") demo = true;
+                else if (a == "--fit") shotFit = true;
                 else if (a == "--autotest" && i + 1 < args.Length) autotest = args[++i];
                 else if (a == "--hotkeytest" && i + 1 < args.Length) hotkeytest = args[++i];
                 else if (a == "--listtest" && i + 1 < args.Length) listtest = args[++i];
+                else if (a == "--speedtest" && i + 1 < args.Length) speedtest = args[++i];
             }
 
             string instanceName = AppSettings.ProfileDir == null ? "DCClipper.SingleInstance.v1" : "DCClipper.Test." + AppSettings.ProfileDir.GetHashCode();
@@ -75,10 +77,11 @@ namespace DCClipper
                 using (var showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, instanceName + ".Show"))
                 {
                     var form = new MainForm(minimized, showEvent);
-                    if (screenshot != null) ScheduleScreenshot(form, screenshot);
+                    if (screenshot != null) ScheduleScreenshot(form, screenshot, shotFit);
                     if (autotest != null && AppSettings.ProfileDir != null) form.RunAutoTest(autotest);
                     if (hotkeytest != null && AppSettings.ProfileDir != null) form.RunHotkeyTest(hotkeytest);
                     if (listtest != null && AppSettings.ProfileDir != null) form.RunListTest(listtest);
+                    if (speedtest != null && AppSettings.ProfileDir != null) form.RunSpeedTest(speedtest);
                     Application.Run(form);
                 }
                 GC.KeepAlive(mutex);
@@ -143,7 +146,7 @@ namespace DCClipper
             Wav.Write(ClipItem.MicPathFor(path), micPcm, 2, rate);
         }
 
-        static void ScheduleScreenshot(MainForm form, string path)
+        static void ScheduleScreenshot(MainForm form, string path, bool fit)
         {
             var t = new System.Windows.Forms.Timer { Interval = 2500 };
             int step = 0;
@@ -154,12 +157,22 @@ namespace DCClipper
                 {
                     form.TopMost = true;
                     form.Activate();
-                    form.TestSelect(17.2, 20.5);
+                    if (fit) { form.TestSelect(17.2, 22.5); form.TestFit(); }
+                    else form.TestSelect(17.2, 20.5);
                     t.Interval = 700;
                     return;
                 }
                 t.Stop();
-                // Render just this window (not the screen), so nothing behind or on top of it ends up in the image.
+                SaveWindowShot(form, path);
+                form.ForceExit();
+            };
+            t.Start();
+        }
+
+        /// <summary>Renders just this window (not the screen), so nothing behind or on top of it ends up in the image.</summary>
+        internal static void SaveWindowShot(Form form, string path)
+        {
+            {
                 var r = form.Bounds;
                 using (var full = new Bitmap(r.Width, r.Height))
                 {
@@ -176,9 +189,7 @@ namespace DCClipper
                         crop = Rectangle.Intersect(crop, new Rectangle(f.L - r.X, f.T - r.Y, f.R - f.L, f.B - f.T));
                     using (var bmp = full.Clone(crop, full.PixelFormat)) bmp.Save(path, ImageFormat.Png);
                 }
-                form.ForceExit();
-            };
-            t.Start();
+            }
         }
 
         [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }

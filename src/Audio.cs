@@ -148,6 +148,10 @@ namespace DCClipper
         public int FadeInMs;
         public int FadeOutMs;
         public bool Mono;
+        /// <summary>Playback speed: 1 = normal, 1.06 = 6% faster (and 6% shorter).</summary>
+        public double Speed = 1.0;
+        /// <summary>When speeding up, stretch time so voices keep their pitch (otherwise it's tape-style: faster = higher).</summary>
+        public bool KeepPitch = true;
     }
 
     internal static class AudioFx
@@ -160,7 +164,13 @@ namespace DCClipper
             return (short)Math.Round(v);
         }
 
-        /// <summary>Cuts [start,end) frames and applies volume / normalize / fades / mono.</summary>
+        /// <summary>How many frames <see cref="Render"/> returns for <paramref name="frames"/> input frames at this speed.</summary>
+        public static long OutputFrames(long frames, double speed)
+        {
+            return Math.Abs(speed - 1.0) < 1e-6 ? frames : (long)Math.Round(frames / speed);
+        }
+
+        /// <summary>Cuts [start,end) frames and applies speed / volume / normalize / fades / mono.</summary>
         public static short[] Render(short[] src, int ch, int rate, long start, long end, FxOptions o, out int outCh)
         {
             if (start < 0) start = 0;
@@ -169,7 +179,6 @@ namespace DCClipper
             int frames = (int)Math.Max(0, end - start);
             outCh = o.Mono ? 1 : ch;
             var f = new float[frames * outCh];
-            float peak = 0f;
             for (int i = 0; i < frames; i++)
             {
                 int si = (int)((start + i) * ch);
@@ -177,20 +186,21 @@ namespace DCClipper
                 {
                     float sum = 0;
                     for (int c = 0; c < ch; c++) sum += src[si + c];
-                    float v = sum / ch / 32768f;
-                    f[i] = v;
-                    if (Math.Abs(v) > peak) peak = Math.Abs(v);
+                    f[i] = sum / ch / 32768f;
                 }
                 else
                 {
-                    for (int c = 0; c < ch; c++)
-                    {
-                        float v = src[si + c] / 32768f;
-                        f[i * ch + c] = v;
-                        if (Math.Abs(v) > peak) peak = Math.Abs(v);
-                    }
+                    for (int c = 0; c < ch; c++) f[i * ch + c] = src[si + c] / 32768f;
                 }
             }
+
+            if (Math.Abs(o.Speed - 1.0) > 1e-6 && frames > 0)
+            {
+                f = ChangeSpeed(f, outCh, rate, o.Speed, o.KeepPitch);
+                frames = f.Length / outCh;
+            }
+            float peak = 0f;
+            foreach (float v in f) { float a = Math.Abs(v); if (a > peak) peak = a; }
 
             float gain;
             if (o.Normalize) gain = peak > 1e-5f ? 0.891f / peak : 1f; // -1 dBFS
@@ -208,6 +218,110 @@ namespace DCClipper
                     outp[i * outCh + c] = ToShort(f[i * outCh + c] * g);
             }
             return outp;
+        }
+
+        /// <summary>
+        /// Plays <paramref name="x"/> (interleaved, <paramref name="ch"/> channels) faster or slower.
+        /// keepPitch: WSOLA time-stretch, so voices sound normal, just quicker.
+        /// Otherwise it's resampled like a sped-up tape (faster = higher pitch).
+        /// Output is always <see cref="OutputFrames"/> frames long.
+        /// </summary>
+        public static float[] ChangeSpeed(float[] x, int ch, int rate, double speed, bool keepPitch)
+        {
+            int n = x.Length / ch;
+            int outN = (int)OutputFrames(n, speed);
+            if (outN == n) return x;
+            var y = new float[outN * ch];
+            if (outN == 0) return y;
+
+            int N = Math.Max(64, rate * 40 / 1000) & ~1; // 40 ms frames
+            if (!keepPitch || n < N * 2)
+            {
+                // tape-style: read the input at `speed` samples per output sample
+                double step = outN > 1 ? (n - 1) / (double)(outN - 1) : 0;
+                for (int i = 0; i < outN; i++)
+                {
+                    double p = i * step;
+                    int i0 = Math.Min(n - 1, (int)p), i1 = Math.Min(n - 1, i0 + 1);
+                    float t = (float)(p - i0);
+                    for (int c = 0; c < ch; c++) y[i * ch + c] = x[i0 * ch + c] * (1 - t) + x[i1 * ch + c] * t;
+                }
+                return y;
+            }
+
+            // ---- WSOLA: copy 40 ms grains, each nudged (±10 ms) to line up with the last one, and cross-fade them ----
+            int Ha = N / 2;                        // output hop
+            int tol = rate * 10 / 1000;            // search range
+            const int D = 4;                       // search on a 4x smaller mono copy first, then refine
+            double Hs = Ha * speed;                // input hop
+
+            var mono = new float[n];
+            for (int i = 0; i < n; i++)
+            {
+                float s = 0;
+                for (int c = 0; c < ch; c++) s += x[i * ch + c];
+                mono[i] = s / ch;
+            }
+            var small = new float[n / D];
+            for (int i = 0; i < small.Length; i++)
+                small[i] = (mono[i * D] + mono[i * D + 1] + mono[i * D + 2] + mono[i * D + 3]) * 0.25f;
+
+            var win = new float[N];
+            for (int i = 0; i < N; i++) win[i] = (float)(0.5 - 0.5 * Math.Cos(2 * Math.PI * i / N)); // sums to 1 at 50% overlap
+
+            int maxPos = n - N, prev = 0;
+            for (int k = 0; ; k++)
+            {
+                int outPos = k * Ha;
+                if (outPos >= outN) break;
+                int pos;
+                if (k == 0) pos = 0;
+                else
+                {
+                    int nominal = (int)Math.Round(k * Hs);
+                    int natural = prev + Ha; // what would have followed the previous grain
+                    int lo = Math.Max(0, nominal - tol), hi = Math.Min(maxPos, nominal + tol);
+                    if (natural > maxPos || hi < lo) pos = Math.Max(0, Math.Min(maxPos, nominal));
+                    else
+                    {
+                        int best = Search(small, natural / D, lo / D, hi / D, N / D) * D;
+                        pos = Search(mono, natural, Math.Max(lo, best - D), Math.Min(hi, best + D), N);
+                    }
+                }
+                for (int i = 0; i < N; i++)
+                {
+                    int dst = outPos + i;
+                    if (dst >= outN) break;
+                    int src = pos + i;
+                    if (src >= n) break;
+                    float g = k == 0 && i < Ha ? 1f : win[i]; // nothing to cross-fade with at the very start
+                    for (int c = 0; c < ch; c++) y[dst * ch + c] += x[src * ch + c] * g;
+                }
+                prev = pos;
+            }
+            return y;
+        }
+
+        /// <summary>Position in [lo,hi] whose next <paramref name="len"/> samples best match the ones at <paramref name="target"/> (normalized cross-correlation).</summary>
+        static int Search(float[] s, int target, int lo, int hi, int len)
+        {
+            int best = lo;
+            double bestScore = double.NegativeInfinity;
+            int tl = Math.Min(len, s.Length - target);
+            for (int p = lo; p <= hi; p++)
+            {
+                int l = Math.Min(tl, s.Length - p);
+                double dot = 0, energy = 1e-9;
+                for (int i = 0; i < l; i++)
+                {
+                    float v = s[p + i];
+                    dot += s[target + i] * v;
+                    energy += v * v;
+                }
+                double score = dot / Math.Sqrt(energy);
+                if (score > bestScore) { bestScore = score; best = p; }
+            }
+            return best;
         }
 
         /// <summary>Adds the mic track (scaled by <paramref name="micGain"/>) onto the main track.</summary>

@@ -609,6 +609,7 @@ namespace DCClipper
         public long Bytes;
         public long SelStart = -1, SelEnd = -1;
         public double MicGain = 1.0;
+        public double Speed = 1.0;  // 1.06 = 6% faster
 
         /// <summary>True when your mic was saved next to the clip as "name.mic.wav".</summary>
         public bool HasMic;

@@ -30,6 +30,7 @@ namespace DCClipper
         public int FxFadeInMs = 10;
         public int FxFadeOutMs = 60;
         public bool FxMono;
+        public bool FxKeepPitch = true;
 
         /// <summary>Test hook: keep settings and clips in this folder instead of AppData/Documents.</summary>
         public static string ProfileDir;
@@ -83,6 +84,7 @@ namespace DCClipper
                 s.FxFadeInMs = GetInt(d, "FxFadeInMs", s.FxFadeInMs, 0, 2000);
                 s.FxFadeOutMs = GetInt(d, "FxFadeOutMs", s.FxFadeOutMs, 0, 2000);
                 s.FxMono = GetBool(d, "FxMono", s.FxMono);
+                s.FxKeepPitch = GetBool(d, "FxKeepPitch", s.FxKeepPitch);
             }
             catch { }
             return s;
@@ -114,6 +116,7 @@ namespace DCClipper
                 add("FxFadeInMs", FxFadeInMs);
                 add("FxFadeOutMs", FxFadeOutMs);
                 add("FxMono", FxMono);
+                add("FxKeepPitch", FxKeepPitch);
                 File.WriteAllText(FilePath, sb.ToString(), Encoding.UTF8);
             }
             catch { }

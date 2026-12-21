@@ -16,9 +16,10 @@ It records audio only, so it stays light enough to run next to your game and you
 - **Include your mic** (optional): your mic is saved as its own track, so each clip can have your voice turned up, down or off.
 - **Waveform editor**: drag to select, drag the edges to trim, scroll to zoom, click to play from a spot.
 - **Made for the soundboard**: it shows whether your selection fits Discord's limits (5.2 s, 512 KB), with **Cap to 5 s** and **Trim silence** buttons.
+- **Speed up to fit**: just over the limit, like 5.3 s? **Fit to 5 s** speeds the whole selection up just enough (6% there) instead of cutting the end off. **Keep pitch** keeps voices sounding normal; turn it off for chipmunk mode. There's also a Speed slider from 50% to 200%.
 - **Export MP3 or WAV**, with auto volume, fades and a mono option.
 - **Organized clip list**: clips are split into **To do** and **Completed**, with a divider for each day. Exporting a sound moves its clip to Completed. You can also click **Mark done**, and click a section title to fold it away.
-- **Tiny**: one ~190 KB exe with no installer and no extra runtime to download.
+- **Tiny**: one ~200 KB exe with no installer and no extra runtime to download.
 
 ## Download
 

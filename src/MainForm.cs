@@ -30,7 +30,8 @@ namespace DCClipper
         const string NotesFileName = ".dcclipper";
         readonly TaskScheduler ui;
 
-        bool startHidden, exiting, hotkeyOk, exporting, playing, settingMicSlider;
+        bool startHidden, exiting, hotkeyOk, exporting, playing, settingMicSlider, settingSpeed, playingFx;
+        double playSpeed = 1.0;   // how fast the current playback runs through the clip (for the playhead)
         ClipItem current;
         short[] curPcm;           // what you hear/see/export (main + mic mixed)
         short[] curMain, curMic;  // the clip's two tracks
@@ -55,11 +56,13 @@ namespace DCClipper
         RoundButton btnOpenClips, btnDelete;
         // editor
         Label lblClipTitle, lblClipInfo, lblSel, lblBadge, lblGain, lblFadeIn, lblFadeOut;
-        RoundButton btnRename, btnDone, btnPlay, btnSelAll, btnTrim, btnCap, btnZoomSel, btnZoomAll, btnMp3, btnWav, btnOpenSounds;
+        RoundButton btnRename, btnDone, btnPlay, btnSelAll, btnTrim, btnCap, btnFit, btnZoomSel, btnZoomAll, btnMp3, btnWav, btnOpenSounds;
         WaveformView wave;
         DarkScroll scroll;
-        DarkCheck chkLoop, chkNormalize, chkMono, chkMic;
-        DarkSlider sldGain, sldFadeIn, sldFadeOut, sldMic;
+        DarkCheck chkLoop, chkNormalize, chkMono, chkMic, chkKeepPitch;
+        DarkSlider sldGain, sldFadeIn, sldFadeOut, sldMic, sldSpeed;
+        Label lblSpeed;
+        System.Windows.Forms.Timer speedTimer;
         Label lblMic, lblMicPct;
         System.Windows.Forms.Timer micMixTimer;
         readonly ToolTip tips = new ToolTip { InitialDelay = 400, AutoPopDelay = 12000 };
@@ -296,11 +299,15 @@ namespace DCClipper
             btnTrim.Click += (s, e) => TrimSilence();
             btnCap = new RoundButton("Cap to 5 s");
             btnCap.Click += (s, e) => CapSelection();
+            tips.SetToolTip(btnCap, "Cuts the end off so the sound is exactly 5 seconds.\nKeeps the start, plays at the speed you've set.");
+            btnFit = new RoundButton("Fit to 5 s");
+            btnFit.Click += (s, e) => FitToFive();
+            tips.SetToolTip(btnFit, "Keeps your whole selection and speeds it up just enough to be 5 seconds.");
             btnZoomSel = new RoundButton("Zoom to selection", BtnKind.Ghost);
             btnZoomSel.Click += (s, e) => { if (wave.HasAudio) wave.ZoomTo(wave.SelStart, wave.SelEnd); };
             btnZoomAll = new RoundButton("Show all", BtnKind.Ghost);
             btnZoomAll.Click += (s, e) => wave.ZoomAll();
-            transport.L(btnPlay, chkLoop, HRow.Space(Theme.S(10)), btnSelAll, btnTrim, btnCap).R(btnZoomAll, btnZoomSel);
+            transport.L(btnPlay, chkLoop, HRow.Space(Theme.S(10)), btnSelAll, btnTrim, btnCap, btnFit).R(btnZoomAll, btnZoomSel);
 
             // selection info row
             var selRow = new HRow(Theme.S(34)) { Dock = DockStyle.Bottom };
@@ -321,6 +328,36 @@ namespace DCClipper
             sldFadeIn.ValueChanged += (s, e) => FxChanged();
             sldFadeOut.ValueChanged += (s, e) => FxChanged();
             chkNormalize.CheckedChanged += (s, e) => FxChanged();
+            // speed row
+            var speedRow = new HRow(Theme.S(40)) { Dock = DockStyle.Bottom };
+            sldSpeed = new DarkSlider(50, 200, 100, 100) { Width = Theme.S(150), DefaultValue = 100 };
+            lblSpeed = FixedLabel(Theme.S(52));
+            lblSpeed.Text = "100%";
+            lblSpeed.ForeColor = Theme.Dim;
+            chkKeepPitch = new DarkCheck("Keep pitch", cfg.FxKeepPitch);
+            speedTimer = new System.Windows.Forms.Timer { Interval = 150 };
+            speedTimer.Tick += (s, e) => { speedTimer.Stop(); if (playing && playingFx) PlaySelection(); };
+            sldSpeed.ValueChanged += (s, e) =>
+            {
+                lblSpeed.Text = sldSpeed.Value + "%";
+                lblSpeed.ForeColor = sldSpeed.Value == 100 ? Theme.Dim : Theme.Text;
+                if (settingSpeed || current == null) return;
+                current.Speed = sldSpeed.Value / 100.0;
+                UpdateSelectionInfo();
+                speedTimer.Stop();
+                speedTimer.Start(); // replay at the new speed once you stop dragging
+            };
+            chkKeepPitch.CheckedChanged += (s, e) =>
+            {
+                SaveFx();
+                speedTimer.Stop();
+                speedTimer.Start();
+            };
+            tips.SetToolTip(sldSpeed, "Plays the sound faster or slower: 106% is 6% faster and 6% shorter. Double-click for normal speed.");
+            tips.SetToolTip(chkKeepPitch, "On: voices sound normal, just quicker.\nOff: like a sped-up tape — faster means higher (chipmunk mode).");
+            speedRow.Gap = Theme.S(6);
+            speedRow.L(Theme.Label("Speed", Theme.Font, Theme.Dim), sldSpeed, lblSpeed, chkKeepPitch);
+
             fxRow.Gap = Theme.S(6);
             fxRow.L(Theme.Label("Volume", Theme.Font, Theme.Dim), sldGain, lblGain, chkNormalize, HRow.Space(Theme.S(14)),
                     Theme.Label("Fade in", Theme.Font, Theme.Dim), sldFadeIn, lblFadeIn, HRow.Space(Theme.S(6)),
@@ -348,7 +385,7 @@ namespace DCClipper
             btnOpenSounds.Click += (s, e) => OpenFolder(cfg.SoundsFolder, lastExport);
             exportRow.L(Theme.Label("Sound name", Theme.Font, Theme.Dim), txtName, chkMono, btnMp3, btnWav).R(btnOpenSounds);
 
-            Stack(editor, edTitle, exportRow, fxRow, selRow, transport, scroll, waveFrame);
+            Stack(editor, edTitle, exportRow, fxRow, speedRow, selRow, transport, scroll, waveFrame);
 
             Stack(body, listPanel, Box(DockStyle.Left, Theme.Bg, Theme.S(14)), editor);
 
@@ -470,6 +507,7 @@ namespace DCClipper
 
         // test hooks
         internal void ForceExit() { ExitApp(); }
+        internal void TestFit() { FitToFive(); }
 
         internal void TestSelect(double a, double b)
         {
@@ -638,6 +676,88 @@ namespace DCClipper
             t.Start();
         }
         Message dummyMsg;
+
+        /// <summary>Tries Fit to 5 s / Cap to 5 s / Keep pitch on the demo clip, exports, checks the files, then saves a screenshot.</summary>
+        internal void RunSpeedTest(string logPath)
+        {
+            var log = new System.Text.StringBuilder();
+            Action<string> state = label => log.AppendLine(label + ": speed=" + sldSpeed.Value + "% | " + lblSel.Text + " | " + lblBadge.Text);
+            Func<string, string> wavInfo = name =>
+            {
+                string p = Path.Combine(cfg.SoundsFolder, name);
+                int ch, rate; long frames;
+                return File.Exists(p) && Wav.TryReadInfo(p, out ch, out rate, out frames)
+                    ? name + ": " + frames + " frames = " + (frames / (double)rate).ToString("0.000") + " s, " + ch + " ch"
+                    : name + ": MISSING";
+            };
+            var t = new System.Windows.Forms.Timer { Interval = 1500 };
+            int step = 0;
+            t.Tick += (s, e) =>
+            {
+                try
+                {
+                    step++;
+                    if (step == 1)
+                    {
+                        TopMost = true;
+                        Activate();
+                        TestSelect(17.2, 22.5);
+                        state("5.3 s selected");
+                        log.AppendLine("Cap tooltip: " + tips.GetToolTip(btnCap).Replace("\n", " / "));
+                        log.AppendLine("Fit tooltip: " + tips.GetToolTip(btnFit).Replace("\n", " / "));
+                        FitToFive();
+                        state("after Fit to 5 s");
+                        log.AppendLine("status: " + statusBar.Text);
+                        log.AppendLine("Fit tooltip now: " + tips.GetToolTip(btnFit).Replace("\n", " / "));
+                        txtName.Text = "fit keep pitch";
+                        Export(false);
+                    }
+                    else if (step == 2)
+                    {
+                        log.AppendLine("export status: " + statusBar.Text);
+                        chkKeepPitch.Checked = false;
+                        txtName.Text = "fit tape style";
+                        Export(false);
+                    }
+                    else if (step == 3)
+                    {
+                        chkKeepPitch.Checked = true;
+                        log.AppendLine(wavInfo("fit keep pitch.wav"));
+                        log.AppendLine(wavInfo("fit tape style.wav"));
+                        TestSelect(10, 20);
+                        state("10 s selected at the same speed");
+                        CapSelection();
+                        state("after Cap to 5 s");
+                        TestSelect(5, 17);
+                        FitToFive();
+                        state("12 s selected, Fit");
+                        log.AppendLine("status: " + statusBar.Text);
+                        TestSelect(17.2, 20.5);
+                        FitToFive();
+                        state("3.3 s selected, Fit");
+                        log.AppendLine("status: " + statusBar.Text);
+                        TestSelect(17.2, 22.5);
+                        FitToFive();
+                    }
+                    else if (step == 4)
+                    {
+                        state("final");
+                        Program.SaveWindowShot(this, Path.Combine(Path.GetDirectoryName(logPath), "speed.png"));
+                        t.Stop();
+                        File.WriteAllText(logPath, log.ToString());
+                        ExitApp();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    t.Stop();
+                    log.AppendLine("TEST CRASHED: " + ex);
+                    File.WriteAllText(logPath, log.ToString());
+                    ExitApp();
+                }
+            };
+            t.Start();
+        }
 
         /// <summary>Clips, trims and exports through the real code paths, then logs what happened.</summary>
         internal void RunAutoTest(string logPath)
@@ -811,7 +931,7 @@ namespace DCClipper
                 if (!player.IsPlaying) StopPlayback();
                 else
                 {
-                    long pos = playFrom + player.PositionFrames;
+                    long pos = playFrom + (long)(player.PositionFrames * playSpeed);
                     if (pos > playTo) pos = playTo;
                     wave.Playhead = pos;
                     if (shown) wave.Invalidate();
@@ -1183,6 +1303,9 @@ namespace DCClipper
                 sldMic.Value = (int)Math.Round(current.MicGain * 100 / 5);
                 settingMicSlider = false;
             }
+            settingSpeed = true;
+            sldSpeed.Value = current != null ? (int)Math.Round(current.Speed * 100) : 100;
+            settingSpeed = false;
             if (current != null && current.SelEnd > current.SelStart && current.SelEnd <= wave.TotalFrames)
                 wave.SetSelection(current.SelStart, current.SelEnd);
             txtName.Text = current != null ? DefaultSoundName(current) : "";
@@ -1200,8 +1323,8 @@ namespace DCClipper
         void UpdateEditorState()
         {
             bool has = current != null && wave.HasAudio;
-            foreach (Control c in new Control[] { btnRename, btnPlay, chkLoop, btnSelAll, btnTrim, btnCap, btnZoomSel, btnZoomAll,
-                                                   sldFadeIn, sldFadeOut, chkNormalize, chkMono, txtName, btnMp3, btnWav })
+            foreach (Control c in new Control[] { btnRename, btnPlay, chkLoop, btnSelAll, btnTrim, btnCap, btnFit, btnZoomSel, btnZoomAll,
+                                                   sldFadeIn, sldFadeOut, chkNormalize, chkMono, txtName, btnMp3, btnWav, sldSpeed, chkKeepPitch })
                 c.Enabled = has;
             sldGain.Enabled = has && !chkNormalize.Checked;
             btnDelete.Enabled = current != null;
@@ -1319,10 +1442,21 @@ namespace DCClipper
                 lblBadge.Text = "";
                 return;
             }
-            double a = wave.SelStart / (double)curRate, b = wave.SelEnd / (double)curRate, len = b - a;
+            double a = wave.SelStart / (double)curRate, b = wave.SelEnd / (double)curRate, srcLen = b - a;
+            double speed = CurrentSpeed;
+            double len = AudioFx.OutputFrames(wave.SelEnd - wave.SelStart, speed) / (double)curRate; // what you'll actually get
             double kb = len * cfg.Mp3Bitrate / 8.0 * 1000 / 1024 + 1;
+            string lenText = Math.Abs(speed - 1) < 1e-6
+                ? "Length " + len.ToString("0.00") + " s"
+                : "Length " + srcLen.ToString("0.00") + " → " + len.ToString("0.00") + " s at " + Math.Round(speed * 100) + "%";
             lblSel.Text = WaveformView.FormatTime(a, true) + "  →  " + WaveformView.FormatTime(b, true) +
-                          "      Length " + len.ToString("0.00") + " s      MP3 ≈ " + kb.ToString("0") + " KB";
+                          "      " + lenText + "      MP3 ≈ " + kb.ToString("0") + " KB";
+            int fitPct = FitPercent(srcLen);
+            tips.SetToolTip(btnFit, fitPct <= 100
+                ? "Keeps your whole selection and speeds it up just enough to be 5 seconds.\nThis selection already fits at normal speed."
+                : "Keeps your whole selection (" + srcLen.ToString("0.00") + " s) and speeds it up just enough to be 5 seconds.\n" +
+                  "For this one that's " + Math.Min(200, fitPct) + "% speed, " + (Math.Min(200, fitPct) - 100) + "% faster" +
+                  (fitPct > 200 ? " — the most it can do, so trim the selection too." : "."));
             if (len <= SoundboardSafe)
             {
                 lblBadge.Text = "✓ Fits the Discord soundboard";
@@ -1330,12 +1464,14 @@ namespace DCClipper
             }
             else if (len <= SoundboardMax)
             {
-                lblBadge.Text = "⚠ Right at Discord's 5.2 s limit — trim a hair";
+                lblBadge.Text = "⚠ Right at Discord's 5.2 s limit — trim a hair or Fit to 5 s";
                 lblBadge.ForeColor = Theme.Yellow;
             }
             else
             {
-                lblBadge.Text = "✗ Too long for Discord's soundboard (5.2 s max)";
+                lblBadge.Text = fitPct > 200
+                    ? "✗ Too long for the soundboard (5.2 s max) — trim it or Cap to 5 s"
+                    : "✗ Too long for the soundboard (5.2 s max) — try Fit to 5 s";
                 lblBadge.ForeColor = Theme.Red;
             }
         }
@@ -1355,9 +1491,39 @@ namespace DCClipper
         void CapSelection()
         {
             if (!wave.HasAudio) return;
-            long max = (long)(5.0 * curRate);
+            long max = (long)(5.0 * CurrentSpeed * curRate); // 5 s of output at the current speed
             if (wave.SelEnd - wave.SelStart > max) wave.SetSelection(wave.SelStart, wave.SelStart + max);
             wave.EnsureVisible(wave.SelStart);
+        }
+
+        double CurrentSpeed { get { return current != null ? current.Speed : 1.0; } }
+
+        /// <summary>Speed (in %) that makes <paramref name="seconds"/> of audio come out at 5 s or less.</summary>
+        static int FitPercent(double seconds)
+        {
+            return (int)Math.Ceiling(seconds / 5.0 * 100 - 1e-6);
+        }
+
+        void FitToFive()
+        {
+            if (!wave.HasAudio || current == null) return;
+            double len = (wave.SelEnd - wave.SelStart) / (double)curRate;
+            int pct = FitPercent(len);
+            if (pct <= 100)
+            {
+                sldSpeed.Value = 100;
+                SetStatusBar("This selection already fits at normal speed (" + len.ToString("0.00") + " s).", false);
+                return;
+            }
+            if (pct > 200)
+            {
+                sldSpeed.Value = 200;
+                SetStatusBar("Even at double speed this is " + (len / 2).ToString("0.00") + " s. Trim the selection a bit, or use Cap to 5 s.", true);
+                return;
+            }
+            sldSpeed.Value = pct;
+            double outLen = AudioFx.OutputFrames(wave.SelEnd - wave.SelStart, pct / 100.0) / (double)curRate;
+            SetStatusBar("Sped up to " + pct + "% (" + (pct - 100) + "% faster): " + len.ToString("0.00") + " s → " + outLen.ToString("0.00") + " s. Press Space to hear it.", false);
         }
 
         void FxChanged()
@@ -1378,6 +1544,7 @@ namespace DCClipper
             cfg.FxFadeInMs = sldFadeIn.Value * 10;
             cfg.FxFadeOutMs = sldFadeOut.Value * 10;
             cfg.FxMono = chkMono.Checked;
+            cfg.FxKeepPitch = chkKeepPitch.Checked;
         }
 
         FxOptions CurrentFx()
@@ -1388,7 +1555,9 @@ namespace DCClipper
                 Normalize = chkNormalize.Checked,
                 FadeInMs = sldFadeIn.Value * 10,
                 FadeOutMs = sldFadeOut.Value * 10,
-                Mono = chkMono.Checked
+                Mono = chkMono.Checked,
+                Speed = CurrentSpeed,
+                KeepPitch = chkKeepPitch.Checked
             };
         }
 
@@ -1406,8 +1575,11 @@ namespace DCClipper
         {
             if (!wave.HasAudio) return;
             int ch;
-            var pcm = AudioFx.Render(curPcm, curCh, curRate, wave.SelStart, wave.SelEnd, CurrentFx(), out ch);
+            var fx = CurrentFx();
+            var pcm = AudioFx.Render(curPcm, curCh, curRate, wave.SelStart, wave.SelEnd, fx, out ch);
             StartPlayback(pcm, ch, wave.SelStart, wave.SelEnd, chkLoop.Checked);
+            playingFx = true;
+            playSpeed = fx.Speed;
         }
 
         void PlayFrom(long frame)
@@ -1418,6 +1590,8 @@ namespace DCClipper
             int ch;
             var pcm = AudioFx.Render(curPcm, curCh, curRate, frame, end, new FxOptions(), out ch);
             StartPlayback(pcm, ch, frame, end, false);
+            playingFx = false;
+            playSpeed = 1.0;
         }
 
         void StartPlayback(short[] pcm, int ch, long from, long to, bool loop)
@@ -1458,7 +1632,7 @@ namespace DCClipper
             int ch;
             var pcm = AudioFx.Render(curPcm, curCh, curRate, wave.SelStart, wave.SelEnd, CurrentFx(), out ch);
             int rate = curRate, kbps = cfg.Mp3Bitrate;
-            double len = (wave.SelEnd - wave.SelStart) / (double)curRate;
+            double len = (pcm.Length / ch) / (double)curRate;
             var fromClip = current;
 
             exporting = true;
