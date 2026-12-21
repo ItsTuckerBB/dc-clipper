@@ -1,0 +1,11 @@
+# build output
+obj/
+*.exe
+*.pdb
+
+# never commit recordings or local settings
+*.wav
+*.mp3
+*.ogg
+settings.ini
+crash.log
